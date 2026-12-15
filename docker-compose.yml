@@ -1,0 +1,32 @@
+services:
+  api:
+    build: .
+    image: go-secure-api:local
+    container_name: go-secure-api
+    restart: unless-stopped
+    # Bound to loopback for local evaluation only.
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      APP_ENV: production
+      HTTP_ADDR: ":8080"
+      # Required: export JWT_SECRET=$(openssl rand -hex 32)
+      JWT_SECRET: "${JWT_SECRET:?JWT_SECRET must be set to at least 32 random bytes}"
+      ACCESS_TOKEN_TTL: "15m"
+      REFRESH_TOKEN_TTL: "168h"
+      RATE_LIMIT_PER_MINUTE: "120"
+      LOGIN_RATE_LIMIT_PER_MINUTE: "10"
+      TRUST_PROXY: "false"
+      MAX_BODY_BYTES: "1048576"
+    # Container hardening
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 256m
+    # Distroless image has no shell/curl; probe /healthz and /readyz from the
+    # orchestrator or host instead of an in-container healthcheck.

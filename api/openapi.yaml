@@ -1,0 +1,588 @@
+openapi: 3.0.3
+info:
+  title: go-secure-api
+  version: 1.0.0
+  description: |
+    Security-focused reference Tasks API.
+
+    Security model:
+    - Short-lived HS256 JWT access tokens (Authorization: Bearer)
+    - Opaque refresh tokens rotated on every use with family reuse detection
+    - Ownership-scoped tasks (cross-user access returns 404)
+    - Admin role required for /api/v1/admin/* endpoints
+    - Strict JSON decoding, 1 MiB body limit, per-IP and per-account rate limits
+  license:
+    name: MIT
+servers:
+  - url: http://localhost:8080
+    description: Local development
+tags:
+  - name: Health
+  - name: Auth
+  - name: Tasks
+  - name: Admin
+paths:
+  /healthz:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      operationId: getHealthz
+      responses:
+        "200":
+          description: Service is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, example: ok}
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /readyz:
+    get:
+      tags: [Health]
+      summary: Readiness probe
+      operationId: getReadyz
+      responses:
+        "200":
+          description: Service is ready
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, example: ready}
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      summary: Register an account
+      description: |
+        Always returns 202 with the same message for new and existing emails to
+        prevent account enumeration. Validation failures return 400.
+      operationId: register
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RegisterRequest"}
+      responses:
+        "202":
+          description: Registration accepted (generic)
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MessageResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in and obtain tokens
+      description: |
+        Rate-limited per client IP and per account. Returns an identical 401 body
+        for unknown email, wrong password, or disabled account.
+      operationId: login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/LoginRequest"}
+      responses:
+        "200":
+          description: Authenticated
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TokenResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate a refresh token
+      description: |
+        Revokes the presented refresh token and issues a new access + refresh pair
+        in the same session family. Reusing a revoked token returns 401 and revokes
+        the entire family.
+      operationId: refresh
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RefreshRequest"}
+      responses:
+        "200":
+          description: New token pair
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TokenResponse"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Log out (revoke refresh session family)
+      security:
+        - bearerAuth: []
+      operationId: logout
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RefreshRequest"}
+      responses:
+        "204":
+          description: Session family revoked
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/me:
+    get:
+      tags: [Auth]
+      summary: Current user profile
+      security:
+        - bearerAuth: []
+      operationId: getMe
+      responses:
+        "200":
+          description: Current user
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/User"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/tasks:
+    get:
+      tags: [Tasks]
+      summary: List the caller's tasks
+      security:
+        - bearerAuth: []
+      operationId: listTasks
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Default 20, maximum 100 (larger values are clamped)
+          schema: {type: integer, minimum: 0, maximum: 10000}
+      responses:
+        "200":
+          description: Task list
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TaskList"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    post:
+      tags: [Tasks]
+      summary: Create a task
+      security:
+        - bearerAuth: []
+      operationId: createTask
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CreateTaskRequest"}
+      responses:
+        "201":
+          description: Created
+          headers:
+            Location:
+              schema: {type: string, example: /api/v1/tasks/0f7c7f5e-6c1c-4b8d-9d2a-6a2a0d9a1b2c}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Task"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/tasks/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, maxLength: 64}
+    get:
+      tags: [Tasks]
+      summary: Get a task owned by the caller
+      security:
+        - bearerAuth: []
+      operationId: getTask
+      responses:
+        "200":
+          description: Task
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Task"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    patch:
+      tags: [Tasks]
+      summary: Partially update an owned task
+      description: Unknown fields (including owner_id) are rejected with 400.
+      security:
+        - bearerAuth: []
+      operationId: updateTask
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/UpdateTaskRequest"}
+      responses:
+        "200":
+          description: Updated task
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Task"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    delete:
+      tags: [Tasks]
+      summary: Delete an owned task
+      security:
+        - bearerAuth: []
+      operationId: deleteTask
+      responses:
+        "204":
+          description: Deleted
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/admin/users:
+    get:
+      tags: [Admin]
+      summary: List users (admin)
+      description: Requires the admin role. Password hashes are never returned.
+      security:
+        - bearerAuth: []
+      operationId: adminListUsers
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 0, maximum: 10000}
+      responses:
+        "200":
+          description: Users
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/UserList"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/admin/tasks:
+    get:
+      tags: [Admin]
+      summary: List all tasks (admin)
+      security:
+        - bearerAuth: []
+      operationId: adminListTasks
+      parameters:
+        - name: owner_id
+          in: query
+          required: false
+          schema: {type: string, maxLength: 64}
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 0, maximum: 10000}
+      responses:
+        "200":
+          description: Tasks across users
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TaskList"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/admin/audit:
+    get:
+      tags: [Admin]
+      summary: Recent audit events (admin)
+      security:
+        - bearerAuth: []
+      operationId: adminListAudit
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 0, maximum: 10000}
+      responses:
+        "200":
+          description: Audit events, newest first
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AuditList"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  responses:
+    BadRequest:
+      description: Validation or JSON decoding error
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Unauthorized:
+      description: Missing, invalid, or expired credentials
+      headers:
+        WWW-Authenticate:
+          schema: {type: string}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Forbidden:
+      description: Authenticated but not permitted
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    NotFound:
+      description: Resource not found (also used for cross-user object access)
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Conflict:
+      description: Resource conflict
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    PayloadTooLarge:
+      description: Request body exceeds MAX_BODY_BYTES
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    UnsupportedMediaType:
+      description: Content-Type must be application/json
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    TooManyRequests:
+      description: Rate limit exceeded
+      headers:
+        Retry-After:
+          schema: {type: string}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+  schemas:
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          example: validation_error
+          description: Stable machine-readable error code
+        message:
+          type: string
+          example: title is required
+        field:
+          type: string
+          description: Invalid field name for validation errors
+        request_id:
+          type: string
+          description: Request correlation ID
+    MessageResponse:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+          example: If this email is available, an account has been created.
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 12
+          maxLength: 128
+          description: Length-first policy; common passwords and email/local-part matches are rejected
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email: {type: string, format: email}
+        password: {type: string}
+    RefreshRequest:
+      type: object
+      additionalProperties: false
+      required: [refresh_token]
+      properties:
+        refresh_token: {type: string}
+    TokenResponse:
+      type: object
+      required: [token_type, access_token, access_expires_at, refresh_token, refresh_expires_at]
+      properties:
+        token_type: {type: string, example: Bearer}
+        access_token: {type: string, description: HS256 JWT, short-lived}
+        access_expires_at: {type: string, format: date-time}
+        refresh_token: {type: string, description: Opaque rotating refresh token}
+        refresh_expires_at: {type: string, format: date-time}
+    User:
+      type: object
+      required: [id, email, role, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        email: {type: string, format: email}
+        role: {type: string, enum: [user, admin]}
+        created_at: {type: string, format: date-time}
+    Task:
+      type: object
+      required: [id, owner_id, title, description, status, priority, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        owner_id: {type: string}
+        title: {type: string, minLength: 1, maxLength: 120}
+        description: {type: string, maxLength: 2000}
+        status: {type: string, enum: [todo, in_progress, done]}
+        priority: {type: integer, minimum: 1, maximum: 5}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    CreateTaskRequest:
+      type: object
+      additionalProperties: false
+      required: [title]
+      properties:
+        title: {type: string, minLength: 1, maxLength: 120}
+        description: {type: string, maxLength: 2000, default: ""}
+        status: {type: string, enum: [todo, in_progress, done], default: todo}
+        priority: {type: integer, minimum: 1, maximum: 5, default: 3}
+    UpdateTaskRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        title: {type: string, minLength: 1, maxLength: 120}
+        description: {type: string, maxLength: 2000}
+        status: {type: string, enum: [todo, in_progress, done]}
+        priority: {type: integer, minimum: 1, maximum: 5}
+    TaskList:
+      type: object
+      required: [items, count, limit]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Task"}
+        count: {type: integer}
+        limit: {type: integer}
+    UserList:
+      type: object
+      required: [items, count, limit]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/User"}
+        count: {type: integer}
+        limit: {type: integer}
+    AuditEvent:
+      type: object
+      required: [id, actor_id, action, target_id, ip, user_agent, created_at]
+      properties:
+        id: {type: string}
+        actor_id: {type: string}
+        action:
+          type: string
+          example: auth.login.success
+        target_id: {type: string}
+        ip: {type: string}
+        user_agent: {type: string}
+        created_at: {type: string, format: date-time}
+        metadata:
+          type: object
+          additionalProperties: {type: string}
+    AuditList:
+      type: object
+      required: [items, count, limit]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/AuditEvent"}
+        count: {type: integer}
+        limit: {type: integer}
